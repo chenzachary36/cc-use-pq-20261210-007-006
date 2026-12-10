@@ -28,6 +28,14 @@ export function move(db, row, kind, at, evidence, key = row.id + '-' + row.versi
   return db.action('handover', row.id, key, { leg, kind, at, evidence, version: row.version });
 }
 
+export function correct(db, row, leg, at, basis, key = 'correct-' + row.version) {
+  return db.action('correct', row.id, key, { leg, at, basis, version: row.version });
+}
+
+export function verifyOnSite(db, row, leg, at, evidence, key = 'verify-' + row.version) {
+  return db.action('verify', row.id, key, { leg, at, evidence, version: row.version });
+}
+
 export function leg(db, id) {
   return db.capacity().find(leg => leg.id === id);
 }

@@ -106,6 +106,72 @@ test('浏览器可用的载荷、详情与原始导出均反映同一次晚点�
   assert.equal(board.jobs[0].at, 'river');
 });
 
+test('签收时间更正与现场再核走同一事务入口，旧查询与 CSV 继续有效', async (t) => {
+  const http = await running(t);
+  const row = await record(http, baseline);
+  const endpoint = '/api/journeys/' + row.id;
+  await (await http.post(endpoint + '/handover', 'h-load',
+    { leg: 'T11', version: 1, kind: 'load', at: 450, evidence: '出库签字' })).json();
+  await (await http.post(endpoint + '/handover', 'h-recv',
+    { leg: 'T11', version: 2, kind: 'receive', at: 550, evidence: '双湾原签收' })).json();
+
+  // 更正后赶不上窗口：待装段释放
+  const corrected = await http.post(endpoint + '/correct', 'h-correct',
+    { leg: 'T11', version: 3, at: 565, basis: '手写凭证实收时刻' });
+  assert.equal(corrected.status, 200);
+  const correctedBody = await corrected.json();
+  assert.equal(correctedBody.state, 'needs_replan');
+  assert.deepEqual(correctedBody.events.at(-1).released, ['R21', 'S31']);
+
+  // 原 GET 详情查询方式不变，且带回更正与可更正信息
+  const detail = await (await http.get(endpoint)).json();
+  assert.equal(detail.events.find(e => e.type === 'received').evidence, '双湾原签收');
+  assert.equal(detail.events.at(-1).evidence, '手写凭证实收时刻');
+  assert.deepEqual(detail.correctable, ['T11']);
+
+  // 旧 CSV 导出地址仍可打开，并包含更正依据
+  const csv = await (await http.get(endpoint + '/evidence.csv')).text();
+  assert.match(csv, /签收时间更正/);
+  assert.match(csv, /手写凭证实收时刻/);
+
+  // 幂等重放
+  const replay = await http.post(endpoint + '/correct', 'h-correct',
+    { leg: 'T11', version: 3, at: 565, basis: '手写凭证实收时刻' });
+  assert.deepEqual(await replay.json(), correctedBody);
+
+  // 续派后制造已实装冲突，转入现场再核
+  const plan = await (await http.post('/api/preview', 'h-plan', { id: row.id })).json();
+  const route = plan.routes.find(r => r.legs.map(l => l.id).join(' ') === 'R22 S32').key;
+  let current = await (await http.post(endpoint + '/rebook', 'h-rebook',
+    { version: correctedBody.version, route })).json();
+  current = await (await http.post(endpoint + '/handover', 'h-load2',
+    { leg: 'R22', version: current.version, kind: 'load', at: 610, evidence: '江运实装' })).json();
+  // 将 T11 实收再改晚，使 R22 实装时刻早于换装就绪
+  const disputed = await http.post(endpoint + '/correct', 'h-correct2',
+    { leg: 'T11', version: current.version, at: 590, basis: '二次实收更正' });
+  const disputedBody = await disputed.json();
+  assert.equal(disputedBody.state, 'needs_verification');
+  const disputedDossier = await (await http.get(endpoint)).json();
+  assert.equal(disputedDossier.openDispute.leg, 'R22');
+  // 等待核对期间冻结交接
+  const blocked = await http.post(endpoint + '/handover', 'h-blocked',
+    { leg: 'R22', version: disputedBody.version, kind: 'receive', at: 760, evidence: 'x' });
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).code, 'verification_open');
+  // 现场再核解除
+  const verified = await http.post(endpoint + '/verify', 'h-verify', {
+    leg: 'R22', version: disputedBody.version, at: 620, evidence: '港调舱单确认',
+  });
+  assert.equal(verified.status, 200);
+  const verifiedBody = await verified.json();
+  assert.equal(verifiedBody.state, 'in_transit');
+  // 无争议时再核被拒
+  const noDispute = await http.post(endpoint + '/verify', 'h-verify2', {
+    leg: 'R22', version: verifiedBody.version, at: 620, evidence: 'x',
+  });
+  assert.equal((await noDispute.json()).code, 'no_dispute');
+});
+
 test('版本冲突、重复编号和错误入口保留可区分的业务返回', async (t) => {
   const http = await running(t);
   const row = await record(http, baseline);

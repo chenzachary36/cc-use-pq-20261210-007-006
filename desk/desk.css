@@ -59,6 +59,8 @@ td { min-width: 5rem; overflow-wrap: anywhere; }
 tr:last-child td { border-bottom: 0; }
 .status { display: inline-block; font-size: .9rem; color: #234c60; background: #e7f1f5; border-radius: .3rem; padding: .15rem .4rem; white-space: nowrap; }
 .status[data-state="needs_replan"] { color: #633b0b; background: #fff0db; }
+.status[data-state="needs_verification"] { color: #7a1f1f; background: #fde2e1; }
+.alert[data-role="dispute"] { border-inline-start-color: #b42318; background: #fdeceb; color: #7a1f1f; }
 .atlas { display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 28%); gap: .8rem; align-items: start; }
 .atlas canvas { width: 100%; aspect-ratio: 2 / 1; display: block; background: #edf5f8; border-radius: .4rem; }
 .legend { display: flex; flex-wrap: wrap; gap: .25rem .7rem; margin: .65rem 0; color: var(--muted); }

@@ -1,5 +1,6 @@
 export const statuses = {
   booked: '待交接', in_transit: '在途', needs_replan: '待续派',
+  needs_verification: '待现场再核',
   delivered: '已送达', cancelled: '已撤回',
 };
 

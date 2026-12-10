@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { launch, profilePage, serve } from './browser.js';
-import { contender, standard } from './flows.js';
+import { contender, correction, standard } from './flows.js';
 
 async function run(browser, mode, mobile) {
   return serve(mode, async base => {
@@ -14,6 +14,17 @@ async function run(browser, mode, mobile) {
       return await contender(session, base, other);
     } finally {
       if (other) await other.close();
+      await session.close();
+    }
+  });
+}
+
+async function runCorrection(browser, mode) {
+  return serve(mode, async base => {
+    const session = await profilePage(browser, true);
+    try {
+      return await correction(session, base);
+    } finally {
       await session.close();
     }
   });
@@ -68,9 +79,31 @@ try {
   const loads = file => manifests.split.scripts.filter(item => untimely.includes(item.url)).some(item => item.sources.includes(file));
   assert.ok(loads('desk/planning.js'));
   assert.ok(!loads('desk/progress.js') && !loads('desk/map-canvas.js'));
+
+  // 手持终端：冷开指定签收，脚本与业务响应传输合计不超过 19 KiB。
+  const corrected = await runCorrection(browser, 'split');
+  const coldBudget = 19 * 1024;
+  assert.ok(corrected.coldOpenBytes > 0);
+  assert.ok(corrected.coldOpenBytes <= coldBudget,
+    '冷开签收页脚本与业务响应传输 ' + corrected.coldOpenBytes + ' B 超过 ' + coldBudget + ' B');
+  assert.equal(corrected.coldLayoutShift, 0);
+  const coldPaths = corrected.boundaries[0].paths;
+  assert.ok(!coldPaths.some(path => /handoff-form|correction-panel|replanning|cancellation/.test(path)),
+    '冷开只读核对不应加载办理表单块');
+  assert.ok(corrected.phases.every(phase => phase.layoutShift === 0), '各办理段不应出现非输入布局位移');
+
   console.log(JSON.stringify({
     chromium: browser.version(), home, split: publicProfile(split), single: publicProfile(single),
-    mobile: publicProfile(mobile), mobileNetwork: { latencyMs: 65, downBytesPerSecond: 560000, cpuSlowdown: 3 },
+    mobile: publicProfile(mobile),
+    correction: {
+      coldOpenBytes: corrected.coldOpenBytes, coldBudget,
+      coldLayoutShift: corrected.coldLayoutShift,
+      phases: corrected.phases.map(phase => ({
+        name: phase.name,
+        scripts: phase.scripts.transfer, data: phase.data.transfer, layoutShift: phase.layoutShift,
+      })),
+    },
+    mobileNetwork: { latencyMs: 65, downBytesPerSecond: 560000, cpuSlowdown: 3 },
   }, null, 2));
 } finally {
   await browser.close();

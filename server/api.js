@@ -29,7 +29,7 @@ async function payload(request) {
   }
 }
 
-const detail = /^\/api\/journeys\/([0-9a-f-]{36})(?:\/(evidence\.csv|handover|rebook|cancel))?$/;
+const detail = /^\/api\/journeys\/([0-9a-f-]{36})(?:\/(evidence\.csv|handover|rebook|cancel|correct|verify))?$/;
 
 export async function api(desk, request, response, url) {
   const path = url.pathname;

@@ -12,8 +12,30 @@ export function nextMove(row) {
   return row.moves.find(move => move.status === 'in_transit' || move.status === 'planned');
 }
 
+function openDispute(row) {
+  return row.moves.find(move => move.dispute) ?? null;
+}
+
+function deriveState(row) {
+  if (openDispute(row)) return 'needs_verification';
+  const live = row.moves.filter(move => move.status !== 'released');
+  const active = live.some(move => move.status === 'in_transit');
+  const planned = live.some(move => move.status === 'planned');
+  const chainComplete = live.length > 0 && live.every(move => move.status === 'received')
+    && live.at(-1).leg.to === row.cargo.destination;
+  if (!active && !planned) {
+    if (row.state === 'cancelled') return 'cancelled';
+    if (chainComplete) return 'delivered';
+    if (live.some(move => move.status === 'received')) return 'needs_replan';
+    return row.state;
+  }
+  if (active) return 'in_transit';
+  if (chainComplete) return 'delivered';
+  return 'booked';
+}
+
 export function startOf(row) {
-  if (row.state !== 'booked' && row.state !== 'needs_replan') {
+  if (!['booked', 'needs_replan'].includes(row.state)) {
     reject('journey_active', '在途、完成或撤回的任务不能生成续派方案');
   }
   const last = row.moves.findLast(move => move.status === 'received');
@@ -40,6 +62,7 @@ export function book(context, input) {
 
 export function rebook(context, row, input) {
   verifyVersion(row, input);
+  if (openDispute(row)) reject('verification_open', '存在待现场再核路段，须先登记现场核对结果', 409);
   const start = startOf(row);
   const moves = allocate(context, row.cargo, start, input.route, row.id);
   const released = releasePending(row);
@@ -87,6 +110,7 @@ function receive(context, row, move, at, evidence) {
 
 export function handover(context, row, input) {
   verifyVersion(row, input);
+  if (openDispute(row)) reject('verification_open', '存在待现场再核路段，须先登记现场核对结果', 409);
   const move = nextMove(row);
   if (!move || input.leg !== move.leg.id) reject('leg_changed', '请按当前班次办理交接');
   const at = integer(input.at, '证据时间', context.schedule.startsAt, 2879);
@@ -98,6 +122,89 @@ export function handover(context, row, input) {
   } else {
     reject('invalid_kind', '请选择装载或签收', 400);
   }
+}
+
+// 更正某条已签收路段的实收时刻：原签收证据与时刻保留在事件流中，
+// 随后逐段重放换装与接货窗口——待装段赶不上即释放，已实装段无法回退，
+// 时间上不能同时成立的路段转入现场再核。
+export function correctReceive(context, row, input) {
+  verifyVersion(row, input);
+  if (row.state === 'cancelled') reject('journey_cancelled', '已撤回的派运不能更正签收', 409);
+  if (openDispute(row)) reject('verification_open', '存在待现场再核路段，须先登记现场核对结果', 409);
+  const target = row.moves.find(move => move.status === 'received' && move.leg.id === input.leg);
+  if (!target) reject('leg_not_received', '只能更正已签收路段的实收时间', 409);
+  const correctedAt = integer(input.at, '更正实收时间', context.schedule.startsAt, 2879);
+  const basis = note(input.basis);
+  if (correctedAt === target.received) reject('unchanged_correction', '更正后的实收时间与当前记录相同', 400);
+  if (correctedAt < target.leg.depart || correctedAt < target.loaded) {
+    reject('correction_window', '更正的实收时间不得早于本班次出发与实际装载', 400);
+  }
+  const originalAt = target.received;
+  target.received = correctedAt;
+
+  const start = row.moves.indexOf(target);
+  let ready = correctedAt;
+  let place = target.leg.to;
+  const released = [];
+  const conflicts = [];
+  for (let i = start + 1; i < row.moves.length; i++) {
+    const move = row.moves[i];
+    if (move.status === 'released') continue;
+    const readyAt = earliestCutoff(context.index, place, ready, row.cargo.freightClass, true);
+    if (move.status === 'planned') {
+      if (readyAt > move.leg.cutoff) {
+        // 待装段赶不上本站接货截止：该段及其后所有待装舱位释放。
+        for (let j = i; j < row.moves.length; j++) {
+          const pending = row.moves[j];
+          if (pending.status === 'planned') {
+            pending.status = 'released';
+            released.push(pending.leg.id);
+          }
+        }
+        break;
+      }
+      ready = move.leg.arrive;
+      place = move.leg.to;
+    } else {
+      const known = move.status === 'received' ? move.received : move.loaded;
+      if (known < readyAt) {
+        move.dispute = { foundAt: readyAt, knownAt: known, recordedAt: row.version + 1 };
+        conflicts.push({ leg: move.leg.id, status: move.status, ready: readyAt, known });
+      }
+      ready = move.status === 'received' ? move.received : move.leg.arrive;
+      place = move.leg.to;
+    }
+  }
+
+  append(row, 'receive_corrected', {
+    at: correctedAt, leg: target.leg.id, facility: target.leg.to, evidence: basis,
+    originalAt, correctedAt, released, conflicts,
+  });
+
+  const delivery = row.events.find(event => event.type === 'delivered');
+  if (delivery && target === row.moves.findLast(move => move.status === 'received')) {
+    delivery.at = correctedAt;
+    delivery.late = correctedAt > row.cargo.due;
+  }
+  row.state = deriveState(row);
+}
+
+export function verifyOnSite(context, row, input) {
+  verifyVersion(row, input);
+  const disputed = openDispute(row);
+  if (!disputed) reject('no_dispute', '当前没有待现场再核的路段', 409);
+  if (input.leg !== undefined && input.leg !== disputed.leg.id) {
+    reject('leg_changed', '请先核对被指明的争议路段', 409);
+  }
+  const at = integer(input.at, '现场核对时间', context.schedule.startsAt, 2879);
+  const evidence = note(input.evidence);
+  const detail = { ...disputed.dispute };
+  delete disputed.dispute;
+  append(row, 'verification', {
+    at, leg: disputed.leg.id, facility: disputed.leg.from, evidence,
+    ready: detail.foundAt, loaded: detail.knownAt,
+  });
+  row.state = deriveState(row);
 }
 
 export function cancel(_context, row, input) {

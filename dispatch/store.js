@@ -2,11 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertCapacity, inventory, usage } from './capacity.js';
 import { identifier, reject } from './errors.js';
 import { verifyJourney } from './invariants.js';
-import { book, rebook, handover, cancel, nextMove, startOf } from './journey.js';
+import { book, rebook, handover, cancel, correctReceive, verifyOnSite, nextMove, startOf } from './journey.js';
 import { itineraries, originOf, shipment } from '../network/itinerary.js';
 import { createSchedule, indexSchedule } from '../network/schedule.js';
 
-const transitions = { rebook, handover, cancel };
+const transitions = { rebook, handover, cancel, correct: correctReceive, verify: verifyOnSite };
 
 function operationSignature(action, id, input) {
   function canonical(value) {
@@ -49,6 +49,9 @@ export function openDesk(path, fixture = createSchedule()) {
 
   function preview(input) {
     const row = input.id ? get(identifier(input.id, '派运编号')) : null;
+    if (row?.moves.some(move => move.dispute)) {
+      reject('verification_open', '存在待现场再核路段，须先登记现场核对结果', 409);
+    }
     const cargo = row ? row.cargo : shipment(input.cargo ?? {}, schedule);
     const start = row ? startOf(row) : originOf(cargo);
     return {
@@ -95,6 +98,7 @@ export function openDesk(path, fixture = createSchedule()) {
       id, version, state, cargo,
       next: nextMove({ moves })?.leg.id ?? null,
       at: events.at(-1)?.facility ?? null,
+      dispute: moves.find(move => move.dispute)?.leg.id ?? null,
     }));
   }
 

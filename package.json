@@ -1,0 +1,14 @@
+{
+  "name": "offshore-transfer-desk",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.23.4" },
+  "scripts": {
+    "start": "node server/index.js",
+    "build": "node lab/bundle.js",
+    "test": "node --test tests/*.test.js",
+    "acceptance": "node lab/compare.js"
+  },
+  "dependencies": { "playwright-core": "1.56.0", "rollup": "3.29.5" }
+}
